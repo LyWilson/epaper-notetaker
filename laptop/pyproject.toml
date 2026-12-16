@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "notetaker"
+version = "1.0.1"
+requires-python = ">=3.12"
+dependencies = ["faster-whisper>=1.1", "av==14.2.0"]  # newer av removed metadata_errors used by faster-whisper 1.2.1
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+notetaker = "notetaker.cli:main"
+
+[tool.setuptools]
+packages = ["notetaker"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

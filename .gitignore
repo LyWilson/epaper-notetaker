@@ -1,0 +1,26 @@
+# personal data
+recordings/
+laptop/config.toml
+tools/factory_backup.bin
+
+# build output / generated
+firmware/build/
+firmware/test_app/build/
+firmware/managed_components/
+firmware/test_app/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.*
+!firmware/sdkconfig.defaults
+firmware/test_app/sdkconfig
+firmware/test_app/sdkconfig.*
+!firmware/test_app/sdkconfig.defaults
+*.log
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# local only
+ref/
+.superpowers/
+eim_config.toml

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+# Build only what main needs (also avoids a GCC 14.2 ICE in esp_lcd_panel_rgb.c)
+set(COMPONENTS main)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(notetaker)

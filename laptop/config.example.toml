@@ -1,0 +1,6 @@
+# Copy to config.toml and adjust.
+notes_dir = "~/Documents/Notes vocales"   # Markdown notes; audio goes to <notes_dir>/audio
+whisper_model = "large-v3-turbo"           # faster-whisper model
+whisper_compute = "int8"                   # int8 on CPU; float16 on a CUDA GPU
+claude_model = "opus"                      # passed to `claude -p --model`
+poll_seconds = 30                          # how often `notetaker run` checks for new audio

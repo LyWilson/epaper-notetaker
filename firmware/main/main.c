@@ -3,6 +3,7 @@
 #include <string.h>
 #include "app_sm.h"
 #include "audio_in.h"
+#include "ble_link.h"
 #include "button.h"
 #include "devctl.h"
 #include "epd.h"
@@ -107,6 +108,7 @@ void app_main(void)
     devctl_set_sent_cb(on_sent);
     button_init(s_events);
     xTaskCreatePinnedToCore(devctl_task, "devctl", 8192, NULL, 3, NULL, 0);
+    ble_link_start();
     const esp_timer_create_args_t targs = { .callback = minute_tick, .name = "minute" };
     esp_timer_create(&targs, &s_minute_tmr);
     s_ui.usb = usb_serial_jtag_is_connected();

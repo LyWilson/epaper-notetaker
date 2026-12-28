@@ -29,6 +29,8 @@ jobs:
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
+      # The cache keeps this package's build marker but not the library it downloaded into target/.
+      - run: cargo clean --locked -p sherpa-onnx-sys
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 

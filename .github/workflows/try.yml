@@ -1,0 +1,51 @@
+# Installers and firmware to try before a release. Push a branch named try/something, or start it by hand.
+# The files are on the run's page, under Artifacts. Nothing is published.
+name: Test installers
+on:
+  workflow_dispatch:
+  push:
+    branches: ["try/**"]
+permissions:
+  contents: read
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, bundles: nsis, name: windows }
+          - { os: macos-latest, bundles: dmg, name: macos }
+          - { os: ubuntu-22.04, bundles: "deb,appimage", name: linux }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev libdbus-1-dev patchelf xdg-utils gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: npx --yes @tauri-apps/cli@2 build --bundles "${{ matrix.bundles }}" -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            app/target/release/bundle/nsis/*.exe
+            app/target/release/bundle/dmg/*.dmg
+            app/target/release/bundle/deb/*.deb
+            app/target/release/bundle/appimage/*.AppImage
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker run --rm -v "$PWD:/w" -w /w/firmware espressif/idf:v5.5.1 bash -c "idf.py build && idf.py merge-bin -o recorder.bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-recorder-firmware
+          if-no-files-found: error
+          retention-days: 14
+          path: firmware/build/recorder.bin

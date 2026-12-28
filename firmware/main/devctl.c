@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "esp_app_desc.h"
 #include "audio_in.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
@@ -139,15 +140,48 @@ static void cmd_get(const char *args)
     outf("\n@@END %08lx\n", (unsigned long)crc);
 }
 
-/* CRC <path>: whole-file CRC32 (zlib-compatible). */
-static void cmd_crc(const char *path)
+static bool file_crc(const char *path, uint32_t *crc, long *total)
 {
     storage_mount();
     FILE *f = fopen(path, "rb");
-    if (!f) { outf("@@ERR not found %s\n", path); return; }
-    uint8_t *buf = malloc(4096); uint32_t crc = 0; size_t n; long total = 0;
-    while ((n = fread(buf, 1, 4096, f)) > 0) { crc = esp_rom_crc32_le(crc, buf, n); total += n; }
+    if (!f) return false;
+    uint8_t *buf = malloc(4096); size_t n;
+    *crc = 0; *total = 0;
+    while ((n = fread(buf, 1, 4096, f)) > 0) { *crc = esp_rom_crc32_le(*crc, buf, n); *total += n; }
+    bool ok = !ferror(f);
     free(buf); fclose(f);
+    return ok;
+}
+
+static void (*s_sent_cb)(void);
+void devctl_set_sent_cb(void (*cb)(void)) { s_sent_cb = cb; }
+
+/* SENT <path> <crc>: move a recording out of /rec once the computer proved it has the same bytes. */
+static void cmd_sent(const char *args)
+{
+    static const char dir[] = STORAGE_MOUNT "/rec/";
+    char path[64]; unsigned long want; uint32_t crc; long total;
+    if (sscanf(args, "%63s %lx", path, &want) != 2 || strncmp(path, dir, sizeof(dir) - 1) != 0 ||
+        strchr(path + sizeof(dir) - 1, '/')) { out("@@ERR SENT /sdcard/rec/<file> <crc>\n"); return; }
+    if (recorder_running() && strcmp(path, recorder_path()) == 0) { out("@@ERR still recording\n"); return; }
+    if (!file_crc(path, &crc, &total)) { outf("@@ERR not found %s\n", path); return; }
+    if (crc != want) { outf("@@ERR crc is %08lx\n", (unsigned long)crc); return; }
+    /* Names repeat when the clock was never set: keep both files. */
+    char dest[96]; struct stat st; int n = 1;
+    mkdir(STORAGE_MOUNT "/sent", 0777);
+    snprintf(dest, sizeof(dest), STORAGE_MOUNT "/sent/%s", path + sizeof(dir) - 1);
+    while (stat(dest, &st) == 0)
+        snprintf(dest, sizeof(dest), STORAGE_MOUNT "/sent/%d_%s", ++n, path + sizeof(dir) - 1);
+    if (rename(path, dest) != 0) { outf("@@ERR cannot move %s\n", path); return; }
+    if (s_sent_cb) s_sent_cb();
+    outf("@@OK sent %s\n", dest);
+}
+
+/* CRC <path>: whole-file CRC32 (zlib-compatible). */
+static void cmd_crc(const char *path)
+{
+    uint32_t crc; long total;
+    if (!file_crc(path, &crc, &total)) { outf("@@ERR not found %s\n", path); return; }
     outf("@@OK crc %08lx size %ld\n", (unsigned long)crc, total);
 }
 
@@ -203,6 +237,10 @@ void devctl_run(void)
         read_line(line, sizeof(line));
         if (strcmp(line, "PING") == 0) {
             out("@@PONG\n");
+        } else if (strcmp(line, "STATUS") == 0) {
+            outf("@@OK status %s rec %s\n", esp_app_get_description()->version, recorder_running() ? recorder_path() : "-");
+        } else if (strncmp(line, "SENT ", 5) == 0) {
+            cmd_sent(line + 5);
         } else if (strcmp(line, "INFO") == 0) {
             if (storage_mount() != ESP_OK) out("@@SD none\n");
             else outf("@@SD ok total=%llu free=%llu\n", storage_total_bytes(), storage_free_bytes());

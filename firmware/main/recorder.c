@@ -30,6 +30,7 @@ static volatile uint32_t s_frames;
 static uint64_t s_enc_us_total;
 static SemaphoreHandle_t s_done;
 static void (*s_err_cb)(esp_err_t);
+static char s_path[48];
 static size_t s_written, s_fail_after;
 static int s_write_errno;
 
@@ -37,6 +38,7 @@ void recorder_set_error_cb(void (*cb)(esp_err_t)) { s_err_cb = cb; }
 void recorder_debug_fail_after(size_t bytes) { s_fail_after = bytes; }
 uint32_t recorder_elapsed_s(void) { return s_frames / 50; }
 bool recorder_running(void) { return s_run; }
+const char *recorder_path(void) { return s_path; }
 uint32_t recorder_avg_encode_us(void) { return s_frames ? (uint32_t)(s_enc_us_total / s_frames) : 0; }
 
 static int file_write(void *ctx, const uint8_t *d, size_t n)
@@ -102,6 +104,7 @@ esp_err_t recorder_start(char out_path[48])
     if (ext_rtc_get(&t) != ESP_OK) memset(&t, 0, sizeof(t));   /* unset clock: year 1900, suffixes keep names unique */
     mkdir(STORAGE_MOUNT "/rec", 0777);
     rec_name_make(out_path, &t, path_exists);
+    strlcpy(s_path, out_path, sizeof(s_path));
 
     esp_opus_enc_config_t cfg = ESP_OPUS_ENC_CONFIG_DEFAULT();
     cfg.sample_rate = 16000;

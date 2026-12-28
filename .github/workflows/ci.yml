@@ -1,0 +1,54 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev libdbus-1-dev
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+        if: runner.os == 'Linux'
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker run --rm -v "$PWD:/w" -w /w/firmware espressif/idf:v5.5.1 idf.py build
+      - run: docker run --rm -v "$PWD:/w" -w /w/firmware/test_app espressif/idf:v5.5.1 idf.py build
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: laptop/pyproject.toml
+      - run: python tools/check_version.py
+      - run: pip install -e "./laptop[dev]"
+      - run: python -m pytest
+        working-directory: laptop

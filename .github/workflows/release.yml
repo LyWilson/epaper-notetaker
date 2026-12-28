@@ -1,0 +1,64 @@
+# Push a tag such as v1.1.0: installers and firmware are built, then the release is published.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/check_version.py "$TAG"
+      - run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --generate-notes --notes-file .github/release-notes.md --title "$TAG"
+
+  app:
+    needs: draft
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, bundles: nsis, name: windows-x64-setup.exe, find: "nsis/*.exe" }
+          - { os: macos-latest, bundles: dmg, name: macos-apple-silicon.dmg, find: "dmg/*.dmg" }
+          - { os: ubuntu-22.04, bundles: "deb,appimage", name: linux-x64.deb, find: "deb/*.deb", name2: linux-x64.AppImage, find2: "appimage/*.AppImage" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libudev-dev libdbus-1-dev patchelf xdg-utils gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: npx --yes @tauri-apps/cli@2 build --bundles "${{ matrix.bundles }}" -- --locked
+      - run: |
+          up() { [ -z "$1" ] && return; f="E-paper-Notes-${TAG#v}-$1"; cp target/release/bundle/$2 "$f"; gh release upload "$TAG" "$f" --clobber; }
+          up "${{ matrix.name }}" "${{ matrix.find }}"
+          up "${{ matrix.name2 }}" "${{ matrix.find2 }}"
+
+  firmware:
+    needs: draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker run --rm -v "$PWD:/w" -w /w/firmware espressif/idf:v5.5.1 bash -c "idf.py build && idf.py merge-bin -o recorder.bin"
+      - run: cp firmware/build/recorder.bin "recorder-firmware-${TAG#v}.bin" && gh release upload "$TAG" "recorder-firmware-${TAG#v}.bin" --clobber
+
+  publish:
+    needs: [app, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

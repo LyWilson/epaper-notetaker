@@ -312,15 +312,18 @@ impl Board {
             .take()
             .filter(|p| p.path == f.path && p.crc == crc && p.size == size)
             .unwrap_or_else(|| Partial { path: f.path.clone(), crc, size, data: Vec::with_capacity(size) });
-        if let Err(e) = self.fetch(&mut p, progress) {
-            *kept = Some(p);
-            return Err(e);
-        }
+        let again = match self.fetch(&mut p, progress).and_then(|()| self.crc(&f.path)) {
+            Ok(again) => again,
+            Err(e) => {
+                *kept = Some(p);
+                return Err(e);
+            }
+        };
         if crc32fast::hash(&p.data) != crc {
             bail!("the copy does not match the recorder's file");
         }
         // A recording still in progress would have grown since the first checksum.
-        if self.crc(&f.path)? != (crc, size as u64) {
+        if again != (crc, size as u64) {
             bail!("the recording changed during the copy (still recording?)");
         }
         let part = dest.with_extension("part");
@@ -494,7 +497,7 @@ pub mod fake {
                 ["STATUS"] if !st.old_firmware => {
                     self.say(&format!("@@OK status 1.1.0 rec {} ble", st.recording.as_deref().unwrap_or("-")))
                 }
-                ["GET", ..] if st.record_after == Some(st.gets.len()) => self.say("@@ERR recording"),
+                ["GET" | "CRC", ..] if st.record_after == Some(st.gets.len()) => self.say("@@ERR recording"),
                 ["LS", _] if st.no_card => self.say("@@ERR sd mount failed"),
                 ["LS", dir] if st.new_card => {
                     self.say(&format!("@@ERR cannot open {dir}"));
@@ -634,6 +637,23 @@ mod tests {
         assert!(!dest.exists());
 
         board(st.clone()).download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), tricky(40_000));
+        assert_eq!(st.lock().unwrap().gets, [0, CHUNK, 2 * CHUNK]);
+    }
+
+    #[test]
+    fn recording_right_after_the_last_block_keeps_the_copy() {
+        let st = state(40_000);
+        let mut b = board(st.clone());
+        let f = b.recordings().unwrap().remove(0);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(&f.name);
+        let mut kept = None;
+        st.lock().unwrap().record_after = Some(3); // all blocks are here, only the last check is missing
+        assert!(b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap_err().is::<Busy>());
+        assert!(!dest.exists());
+        st.lock().unwrap().record_after = None;
+        b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), tricky(40_000));
         assert_eq!(st.lock().unwrap().gets, [0, CHUNK, 2 * CHUNK]);
     }

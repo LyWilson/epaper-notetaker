@@ -11,6 +11,7 @@ esp_err_t recorder_start(char out_path[48]);   /* needs storage mounted and audi
 esp_err_t recorder_stop(void);                 /* returns within 500 ms; file closed and playable */
 uint32_t recorder_elapsed_s(void);
 bool recorder_running(void);
+const char *recorder_path(void);               /* file of the current or last recording */
 /* Fired from the recorder task after a write failure, file already closed.
  * err = ESP_ERR_NO_MEM when the card is full, ESP_FAIL otherwise. */
 void recorder_set_error_cb(void (*cb)(esp_err_t err));

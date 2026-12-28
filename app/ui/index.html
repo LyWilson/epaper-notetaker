@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-paper Notes</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav id="nav" aria-label="E-paper Notes">
+  <img src="logo.png" alt="" width="64" height="64">
+  <button id="nav-notes" data-view="notes"></button>
+  <button id="nav-todos" data-view="todos"></button>
+  <button id="nav-recorder" data-view="recorder"></button>
+  <button id="nav-settings" data-view="settings"></button>
+  <div id="status" role="status"></div>
+</nav>
+<main id="view" tabindex="-1"></main>
+<dialog id="dialog"></dialog>
+<div id="toast" role="alert" hidden></div>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -6,6 +6,7 @@ from PIL import Image, ImageDraw
 
 S = 1024
 OUT = Path(__file__).resolve().parent / "assets"
+APP = Path(__file__).resolve().parents[1] / "app"
 
 
 def draw() -> Image.Image:
@@ -45,6 +46,15 @@ def main():
     im.resize((256, 256), Image.LANCZOS).save(
         OUT / "dashboard.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     print("wrote", OUT / "dashboard.ico")
+    # the desktop app uses the same drawing
+    icons = APP / "src-tauri" / "icons"
+    icons.mkdir(parents=True, exist_ok=True)
+    for name, n in (("32x32", 32), ("128x128", 128), ("128x128@2x", 256), ("icon", 512)):
+        im.resize((n, n), Image.LANCZOS).save(icons / f"{name}.png")
+    im.resize((256, 256), Image.LANCZOS).save(icons / "icon.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
+    im.save(icons / "icon.icns")
+    im.resize((264, 264), Image.LANCZOS).save(APP / "ui" / "logo.png")
+    print("wrote", icons)
 
 
 if __name__ == "__main__":

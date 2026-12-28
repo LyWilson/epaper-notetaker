@@ -88,6 +88,7 @@ static void power_poll(void *arg)
 }
 
 static void on_rec_error(esp_err_t e) { post(e == ESP_ERR_NO_MEM ? EV_SD_FULL : EV_SD_ERROR); }
+static void on_sent(void) { post(EV_FILES_SENT); }
 static void devctl_task(void *arg) { devctl_run(); }
 
 void app_main(void)
@@ -103,6 +104,7 @@ void app_main(void)
     storage_mount();
     audio_in_init(16000, MIC_GAIN_DB);
     recorder_set_error_cb(on_rec_error);
+    devctl_set_sent_cb(on_sent);
     button_init(s_events);
     xTaskCreatePinnedToCore(devctl_task, "devctl", 8192, NULL, 3, NULL, 0);
     const esp_timer_create_args_t targs = { .callback = minute_tick, .name = "minute" };
@@ -122,6 +124,7 @@ void app_main(void)
     while (1) {
         app_event_t ev;
         xQueueReceive(s_events, &ev, portMAX_DELAY);
+        if (ev == EV_FILES_SENT) s_ui.pending = count_pending();
         app_inputs_t in = { .sd_present = storage_mount() == ESP_OK && storage_present(),
                             .display_busy = s_display_busy, .bat_pct = s_ui.bat_pct, .pending = s_ui.pending };
         app_actions_t a = app_sm_step(&sm, ev, now_ms(), &in);

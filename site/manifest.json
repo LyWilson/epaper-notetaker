@@ -1,0 +1,6 @@
+{
+  "name": "E-paper Notes recorder",
+  "version": "VERSION",
+  "new_install_prompt_erase": false,
+  "builds": [{ "chipFamily": "ESP32-S3", "parts": [{ "path": "recorder.bin", "offset": 0 }] }]
+}

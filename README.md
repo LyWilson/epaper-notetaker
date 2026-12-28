@@ -9,7 +9,8 @@ anyone who wants to stop forgetting things. Speech can switch between French and
 <p align="center"><img src="docs/images/app.png" width="760" alt="The app: list of notes on the left, summary and to-dos on the right"></p>
 
 1. Press **BOOT** to record, press again to stop. The e-paper screen shows the state.
-2. Plug the recorder into your computer. New recordings are copied on their own.
+2. Plug the recorder into your computer, or pair it once and leave the cable at home: recordings are
+   copied on their own over Bluetooth, and faster over USB.
 3. Read the note, tick off the to-dos, or search for anything that was said and jump to that moment.
 
 ## Get started
@@ -45,14 +46,17 @@ On Linux, your user must be allowed to use serial ports: `sudo usermod -aG dialo
 - Audio is saved on the SD card as Ogg Opus (16 kHz mono, 20 kbps, about 9 MB per hour).
 - Once the app has a verified copy, the recording moves to the `/sent` folder of the card and the
   `à envoyer` count goes down. Nothing is deleted from the card.
-- Next: Bluetooth transfer, deep sleep and wake-to-record
+- **Bluetooth:** plug the recorder in once and choose *Recorder → Pair over Bluetooth* in the app. Pairing is
+  only accepted for a minute after that click, so nobody else can connect. The cable is used whenever it is
+  plugged in, even halfway through a copy. Recording always comes first: copies pause until it is over.
+- Next: deep sleep and wake-to-record
   (see `docs/specs/2026-12-14-voice-notetaker-design.md`).
 
 ## Repository layout
 
 | Path | What |
 |---|---|
-| `app/core/` | Rust library: recorder protocol, transcription, summaries, searchable library |
+| `app/core/` | Rust library: recorder protocol (USB and Bluetooth), transcription, summaries, searchable library |
 | `app/src-tauri/`, `app/ui/` | Desktop app (Tauri 2) and its window (plain HTML, CSS and JavaScript) |
 | `site/` | Browser install page for the recorder |
 | `.github/workflows/` | Tests on every change; installers and firmware on every `v*` tag |

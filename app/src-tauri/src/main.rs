@@ -136,9 +136,19 @@ fn import_recording(s: Svc, name: String) {
 }
 
 #[tauri::command(async)]
+fn pair_bluetooth(s: Svc) {
+    s.ask_pair();
+}
+#[tauri::command(async)]
+fn forget_bluetooth(s: Svc) -> Res<()> {
+    s.forget_bluetooth().map_err(text)
+}
+
+#[tauri::command(async)]
 fn set_config(s: Svc, config: Config) -> Res<()> {
-    // The folder only changes through the system's folder picker.
-    let config = Config { notes_dir: s.config().notes_dir, ..config };
+    // The folder only changes through the system's folder picker, Bluetooth only by pairing.
+    let now = s.config();
+    let config = Config { notes_dir: now.notes_dir, bluetooth: now.bluetooth, ..config };
     s.set_config(config).map_err(text)?;
     Ok(())
 }
@@ -247,6 +257,8 @@ fn main() {
             retry,
             delete_note,
             import_recording,
+            pair_bluetooth,
+            forget_bluetooth,
             set_config,
             pick_notes_dir,
             add_file,

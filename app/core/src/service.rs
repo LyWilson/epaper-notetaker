@@ -1,5 +1,5 @@
 //! Background work: watch for the recorder, copy recordings, transcribe, summarize.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -10,12 +10,12 @@ use chrono::{Local, NaiveDateTime};
 use serde::Serialize;
 
 use crate::config::{write_atomic, Config, Speech, Summaries};
-use crate::device::{self, Battery, Board, RemoteFile};
+use crate::device::{self, Battery, Board, Busy, GiveWay, Partial, RemoteFile};
 use crate::models::{self, Pack};
 use crate::store::Store;
 use crate::summarize::{self, LocalAi};
 use crate::transcribe::{self, Sherpa};
-use crate::{audio, note};
+use crate::{audio, ble, note};
 
 const TICK: Duration = Duration::from_secs(3);
 /// Firmware 1.0 cannot say whether it is recording, so its files must stop growing for this long first.
@@ -25,6 +25,15 @@ const SETTLE: Duration = Duration::from_secs(20);
 pub struct BoardState {
     pub connected: bool,
     pub port: Option<String>,
+    /// Over Bluetooth rather than the cable.
+    pub wireless: bool,
+    /// The recorder's software supports Bluetooth.
+    pub can_pair: bool,
+    pub pairing: bool,
+    /// This computer knows a recorder to look for over Bluetooth.
+    pub paired: bool,
+    /// Why Bluetooth does not work, for example because it is switched off.
+    pub bluetooth_error: Option<String>,
     /// `None` while connected means firmware 1.0.
     pub firmware: Option<String>,
     pub battery: Option<Battery>,
@@ -46,6 +55,10 @@ pub struct Waiting {
 pub enum Event {
     Board {
         board: BoardState,
+    },
+    /// Pairing ended, with a reason if it failed.
+    Paired {
+        error: Option<String>,
     },
     /// Something in the library changed.
     Library,
@@ -83,6 +96,8 @@ pub struct Service {
     claude_key: Key,
     work: (Mutex<bool>, Condvar),
     asked: Mutex<Vec<String>>,
+    pair: AtomicBool,
+    partial: Mutex<Option<Partial>>,
     packs: Mutex<HashMap<&'static str, Arc<AtomicBool>>>,
 }
 
@@ -109,6 +124,8 @@ impl Service {
             claude_key,
             work: (Mutex::new(true), Condvar::new()),
             asked: Mutex::default(),
+            pair: AtomicBool::new(false),
+            partial: Mutex::default(),
             packs: Mutex::default(),
         }))
     }
@@ -162,7 +179,32 @@ impl Service {
         lock(&self.asked).push(name);
     }
 
-    fn set_board(&self, new: BoardState) {
+    /// Pair over Bluetooth with the recorder that is plugged in, at the next occasion.
+    pub fn ask_pair(&self) {
+        self.pair.store(true, Ordering::Relaxed);
+    }
+
+    pub fn forget_bluetooth(&self) -> Result<()> {
+        if let Some(id) = self.config().bluetooth {
+            self.set_config(Config { bluetooth: None, ..self.config() })?;
+            ble::forget(&id);
+            let b = BoardState { bluetooth_error: None, ..self.board() };
+            self.set_board(b);
+        }
+        Ok(())
+    }
+
+    fn pair(&self, b: &mut Board) {
+        let st = self.board();
+        self.set_board(BoardState { pairing: true, ..st.clone() });
+        let r = b.allow_pairing().and_then(|()| ble::pair());
+        let r = r.and_then(|id| self.set_config(Config { bluetooth: Some(id), ..self.config() }));
+        self.set_board(BoardState { pairing: false, ..st });
+        (self.emit)(Event::Paired { error: r.err().map(|e| format!("{e:#}")) });
+    }
+
+    fn set_board(&self, mut new: BoardState) {
+        new.paired = self.config().bluetooth.is_some();
         let mut b = lock(&self.board);
         if *b != new {
             *b = new.clone();
@@ -172,6 +214,17 @@ impl Service {
     }
 
     fn watch_board(&self) {
+        // Ports that did not answer as a recorder, so that they do not keep Bluetooth from being used.
+        let strangers: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let cable_in = {
+            let strangers = strangers.clone();
+            move || {
+                let ports = device::candidate_ports();
+                let mut s = lock(&strangers);
+                s.retain(|p| ports.contains(p));
+                ports.iter().any(|p| !s.contains(p))
+            }
+        };
         loop {
             let mut found = false;
             let mut error = None;
@@ -179,15 +232,37 @@ impl Service {
                 match Board::open_port(&port).and_then(|mut b| b.ping().map(|()| b)) {
                     Ok(b) => {
                         found = true;
+                        lock(&strangers).remove(&port);
                         // Any failure here usually means it was unplugged: start over.
                         let e = self.serve_board(b, Some(port)).err();
                         self.set_board(BoardState { error: e.map(|e| format!("{e:#}")), ..Default::default() });
                     }
-                    Err(e) => error = Some(format!("{e:#}")),
+                    Err(e) => {
+                        error = Some(format!("{e:#}"));
+                        lock(&strangers).insert(port);
+                    }
+                }
+            }
+            let mut bluetooth_error = None;
+            if let Some(id) = self.config().bluetooth.filter(|_| !found) {
+                match ble::open(&id, &cable_in) {
+                    Ok(Some(mut b)) => {
+                        let (cable_in, mut last) = (cable_in.clone(), Instant::now());
+                        b.give_way = Some(Box::new(move || {
+                            last.elapsed() > Duration::from_secs(1) && {
+                                last = Instant::now();
+                                cable_in()
+                            }
+                        }));
+                        // Walking away with the recorder is normal, so there is no error to show.
+                        let _ = self.serve_board(b, None);
+                    }
+                    Ok(None) => {}
+                    Err(e) => bluetooth_error = Some(format!("{e:#}")),
                 }
             }
             if !found {
-                self.set_board(BoardState { error, ..Default::default() });
+                self.set_board(BoardState { error, bluetooth_error, ..Default::default() });
             }
             std::thread::sleep(TICK);
         }
@@ -199,7 +274,16 @@ impl Service {
         let mut seen: HashMap<String, (u64, Instant)> = HashMap::new();
         loop {
             self.board_tick(&mut b, port.clone(), &mut seen)?;
+            if !b.wireless && self.pair.swap(false, Ordering::Relaxed) {
+                self.pair(&mut b);
+            }
+            if b.wireless && self.config().bluetooth.is_none() {
+                return Ok(());
+            }
             std::thread::sleep(TICK);
+            if b.give_way.as_mut().is_some_and(|f| f()) {
+                return Err(GiveWay.into());
+            }
         }
     }
 
@@ -214,6 +298,8 @@ impl Service {
         let mut st = BoardState {
             connected: true,
             port,
+            wireless: b.wireless,
+            can_pair: status.as_ref().is_some_and(|s| s.bluetooth),
             firmware: status.as_ref().map(|s| s.version.clone()),
             battery: Some(b.battery()?),
             recording,
@@ -260,8 +346,13 @@ impl Service {
                 // Copied earlier, but the recorder was never told. If it disagrees, this is another
                 // recording with the same name and size, which happens when its clock was never set.
                 let Ok(d) = std::fs::read(self.audio_dir().join(copy)) else { continue };
-                if b.mark_sent(f, crc32fast::hash(&d))? {
-                    continue;
+                match b.mark_sent(f, crc32fast::hash(&d)) {
+                    Err(e) if e.is::<Busy>() => return Ok(()),
+                    r => {
+                        if r? {
+                            continue;
+                        }
+                    }
                 }
                 other = true;
             }
@@ -270,10 +361,16 @@ impl Service {
             }
             let asked = lock(&self.asked).contains(&f.name);
             if stable && f.size > 0 && (auto || asked) {
-                let crc = self.import(b, f)?;
+                let crc = match self.import(b, f) {
+                    Err(e) if e.is::<Busy>() => return Ok(()),
+                    r => r?,
+                };
                 lock(&self.asked).retain(|n| *n != f.name);
                 if status.is_some() {
-                    b.mark_sent(f, crc)?;
+                    match b.mark_sent(f, crc) {
+                        Err(e) if e.is::<Busy>() => {} // told at the next check
+                        r => drop(r?),
+                    }
                 }
                 // Someone may have pressed record meanwhile: check again before the next file.
                 return Ok(());
@@ -292,8 +389,9 @@ impl Service {
             n += 1;
         }
         let dest = dir.join(&name);
-        let crc =
-            b.download(f, &dest, &mut |done, total| (self.emit)(Event::Copying { name: f.name.clone(), done, total }))?;
+        let crc = b.download(f, &dest, &mut lock(&self.partial), &mut |done, total| {
+            (self.emit)(Event::Copying { name: f.name.clone(), done, total })
+        })?;
         self.add_file(&dest, &name, &f.name, f.size)?;
         Ok(crc)
     }
@@ -586,6 +684,23 @@ mod tests {
         st.lock().unwrap().recording = Some("/sdcard/rec/x.opus".into());
         s.board_tick(&mut fake::board(st), None, &mut HashMap::new()).unwrap();
         assert!(s.board().recording && s.store().notes(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recording_during_a_wireless_copy_only_pauses_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, st) = (service(d.path()), recorder(false));
+        let mut b = fake::board(st.clone());
+        b.wireless = true;
+        st.lock().unwrap().record_after = Some(1);
+        s.board_tick(&mut b, None, &mut HashMap::new()).unwrap();
+        assert!(s.store().notes(None).unwrap().is_empty());
+        assert!(s.board().wireless && s.board().can_pair && !s.board().paired);
+        st.lock().unwrap().record_after = None;
+        s.board_tick(&mut b, None, &mut HashMap::new()).unwrap();
+        assert_eq!(std::fs::read(s.audio_dir().join(NAME)).unwrap(), fixture());
+        let gets = st.lock().unwrap().gets.clone();
+        assert!(gets.windows(2).all(|w| w[0] < w[1]), "no block is copied twice: {gets:?}");
     }
 
     #[test]

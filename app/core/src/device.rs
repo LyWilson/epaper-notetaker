@@ -1,4 +1,4 @@
-//! USB link to the recorder: the firmware's line protocol (`firmware/main/devctl.c`).
+//! The recorder's line protocol (`firmware/main/devctl.c`), over USB here or Bluetooth in `ble`.
 //!
 //! Replies start with `@@`. File bytes follow a `@@FILE` header directly, so all reads go
 //! through one buffer.
@@ -18,7 +18,7 @@ pub const REC_DIR: &str = "/sdcard/rec";
 
 pub trait Link: Read + Write + Send {}
 impl<T: Read + Write + Send> Link for T {}
-type Opener = Box<dyn Fn() -> Result<Box<dyn Link>> + Send>;
+type Opener = Box<dyn FnMut() -> Result<Box<dyn Link>> + Send>;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RemoteFile {
@@ -39,9 +39,23 @@ pub struct FwStatus {
     pub version: String,
     /// File being written right now, if any.
     pub recording: Option<String>,
+    /// It can be paired over Bluetooth.
+    pub bluetooth: bool,
+}
+
+/// An unfinished copy. Kept so that a lost connection, or plugging the cable in, does not start it over.
+pub struct Partial {
+    path: String,
+    crc: u32,
+    size: usize,
+    data: Vec<u8>,
 }
 
 pub struct Board {
+    /// Connected over Bluetooth.
+    pub wireless: bool,
+    /// Asked between blocks; true ends the copy with `GiveWay` because there is a better connection.
+    pub give_way: Option<Box<dyn FnMut() -> bool + Send>>,
     open: Opener,
     link: Box<dyn Link>,
     rx: Vec<u8>,
@@ -78,9 +92,9 @@ impl Board {
         }))
     }
 
-    pub fn with_opener(open: Opener) -> Result<Self> {
+    pub fn with_opener(mut open: Opener) -> Result<Self> {
         let link = open()?;
-        Ok(Self { open, link, rx: Vec::new() })
+        Ok(Self { wireless: false, give_way: None, open, link, rx: Vec::new() })
     }
 
     fn reopen(&mut self) -> Result<()> {
@@ -164,6 +178,9 @@ impl Board {
 
     fn ok(&mut self, cmd: &str, timeout: Duration) -> Result<String> {
         let last = self.command(cmd, timeout)?.pop().unwrap_or_default();
+        if last == RECORDING {
+            return Err(Busy.into());
+        }
         if last.starts_with("@@ERR") {
             bail!("recorder: {}", last.trim_start_matches("@@ERR").trim());
         }
@@ -194,11 +211,13 @@ impl Board {
         if l.starts_with("@@ERR") {
             return Ok(None);
         }
-        let p: Vec<&str> = l.split_whitespace().collect(); // @@OK status 1.1.0 rec -
+        let p: Vec<&str> = l.split_whitespace().collect(); // @@OK status 1.1.0 rec - ble
         match p[..] {
-            [_, "status", version, "rec", rec, ..] => {
-                Ok(Some(FwStatus { version: version.into(), recording: (rec != "-").then(|| rec.to_string()) }))
-            }
+            [_, "status", version, "rec", rec, ref more @ ..] => Ok(Some(FwStatus {
+                version: version.into(),
+                recording: (rec != "-").then(|| rec.to_string()),
+                bluetooth: more.contains(&"ble"),
+            })),
             _ => bail!("bad status answer: {l}"),
         }
     }
@@ -240,6 +259,11 @@ impl Board {
         .map(drop)
     }
 
+    /// Accept a new computer over Bluetooth for the next minute. Only works over the cable.
+    pub fn allow_pairing(&mut self) -> Result<()> {
+        self.ok("PAIR", Duration::from_secs(5)).map(drop)
+    }
+
     fn crc(&mut self, path: &str) -> Result<(u32, u64)> {
         let l = self.ok(&format!("CRC {path}"), Duration::from_secs(60))?; // @@OK crc 1a2b3c4d size 123
         let p: Vec<&str> = l.split_whitespace().collect();
@@ -251,6 +275,9 @@ impl Board {
     fn range(&mut self, path: &str, off: usize, len: usize) -> Result<Vec<u8>> {
         self.send(&format!("GET {path} {off} {len}"))?;
         let head = self.line(Duration::from_secs(10))?;
+        if head == RECORDING {
+            return Err(Busy.into());
+        }
         let p: Vec<&str> = head.split(' ').collect();
         if p[0] != "@@FILE" || p.len() != 5 {
             bail!("recorder: {head}");
@@ -270,18 +297,54 @@ impl Board {
 
     /// Copy a recording, checking every block and then the whole file. The file only appears
     /// under its final name once it is complete. Returns its checksum.
-    pub fn download(&mut self, f: &RemoteFile, dest: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<u32> {
-        let (want, size) = self.crc(&f.path)?;
+    ///
+    /// `kept` holds what was received when a copy fails, and lets the next call continue from there.
+    pub fn download(
+        &mut self,
+        f: &RemoteFile,
+        dest: &Path,
+        kept: &mut Option<Partial>,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u32> {
+        let (crc, size) = self.crc(&f.path)?;
         let size = size as usize;
-        let mut data = Vec::with_capacity(size);
+        let mut p = kept
+            .take()
+            .filter(|p| p.path == f.path && p.crc == crc && p.size == size)
+            .unwrap_or_else(|| Partial { path: f.path.clone(), crc, size, data: Vec::with_capacity(size) });
+        let again = match self.fetch(&mut p, progress).and_then(|()| self.crc(&f.path)) {
+            Ok(again) => again,
+            Err(e) => {
+                *kept = Some(p);
+                return Err(e);
+            }
+        };
+        if crc32fast::hash(&p.data) != crc {
+            bail!("the copy does not match the recorder's file");
+        }
+        // A recording still in progress would have grown since the first checksum.
+        if again != (crc, size as u64) {
+            bail!("the recording changed during the copy (still recording?)");
+        }
+        let part = dest.with_extension("part");
+        std::fs::write(&part, &p.data)?;
+        std::fs::rename(&part, dest)?;
+        Ok(crc)
+    }
+
+    fn fetch(&mut self, p: &mut Partial, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
         let mut retries = 0;
-        while data.len() < size {
-            let len = CHUNK.min(size - data.len());
-            match self.range(&f.path, data.len(), len) {
+        while p.data.len() < p.size {
+            if self.give_way.as_mut().is_some_and(|f| f()) {
+                return Err(GiveWay.into());
+            }
+            let len = CHUNK.min(p.size - p.data.len());
+            match self.range(&p.path, p.data.len(), len) {
                 Ok(b) => {
-                    data.extend_from_slice(&b);
-                    progress(data.len() as u64, size as u64);
+                    p.data.extend_from_slice(&b);
+                    progress(p.data.len() as u64, p.size as u64);
                 }
+                Err(e) if e.is::<Busy>() => return Err(e),
                 Err(e) => {
                     retries += 1;
                     if retries > MAX_RETRIES {
@@ -291,17 +354,7 @@ impl Board {
                 }
             }
         }
-        if crc32fast::hash(&data) != want {
-            bail!("the copy does not match the recorder's file");
-        }
-        // A recording still in progress would have grown since the first checksum.
-        if self.crc(&f.path)? != (want, size as u64) {
-            bail!("the recording changed during the copy (still recording?)");
-        }
-        let part = dest.with_extension("part");
-        std::fs::write(&part, &data)?;
-        std::fs::rename(&part, dest)?;
-        Ok(want)
+        Ok(())
     }
 
     /// Tell the recorder we have the file, so it leaves the "à envoyer" count. It is moved, never deleted.
@@ -310,6 +363,9 @@ impl Board {
         let l = self.command(&format!("SENT {} {crc:08x}", f.path), Duration::from_secs(60))?.pop().unwrap_or_default();
         if l.starts_with("@@ERR crc is") {
             return Ok(false);
+        }
+        if l == RECORDING {
+            return Err(Busy.into());
         }
         if l.starts_with("@@ERR") {
             bail!("recorder: {}", l.trim_start_matches("@@ERR").trim());
@@ -327,6 +383,28 @@ fn parse_ls(l: &str) -> Option<RemoteFile> {
     }
     Some(RemoteFile { path: path.into(), name: name.into(), size: size.parse().ok()? })
 }
+
+const RECORDING: &str = "@@ERR recording";
+
+/// Over Bluetooth the recorder refuses to copy while it records. Try again later.
+#[derive(Debug)]
+pub struct Busy;
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the recorder is recording")
+    }
+}
+impl std::error::Error for Busy {}
+
+/// The copy stopped because the cable was plugged in, which is faster.
+#[derive(Debug)]
+pub struct GiveWay;
+impl std::fmt::Display for GiveWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("switching to the cable")
+    }
+}
+impl std::error::Error for GiveWay {}
 
 /// The recorder answers but has no usable memory card.
 #[derive(Debug)]
@@ -360,6 +438,9 @@ pub mod fake {
         pub clock: Option<String>,
         pub new_card: bool,
         pub no_card: bool,
+        /// Someone presses record after this many GETs.
+        pub record_after: Option<usize>,
+        pub gets: Vec<usize>,
     }
 
     pub struct FakeLink {
@@ -414,8 +495,9 @@ pub mod fake {
                 ["PING"] => self.say("@@PONG"),
                 ["BAT"] => self.say("@@OK bat 3987 mV 88%"),
                 ["STATUS"] if !st.old_firmware => {
-                    self.say(&format!("@@OK status 1.1.0 rec {}", st.recording.as_deref().unwrap_or("-")))
+                    self.say(&format!("@@OK status 1.1.0 rec {} ble", st.recording.as_deref().unwrap_or("-")))
                 }
+                ["GET" | "CRC", ..] if st.record_after == Some(st.gets.len()) => self.say("@@ERR recording"),
                 ["LS", _] if st.no_card => self.say("@@ERR sd mount failed"),
                 ["LS", dir] if st.new_card => {
                     self.say(&format!("@@ERR cannot open {dir}"));
@@ -436,6 +518,7 @@ pub mod fake {
                 },
                 ["GET", path, off, len] => {
                     let (off, len): (usize, usize) = (off.parse().unwrap(), len.parse().unwrap());
+                    st.gets.push(off);
                     let d = st.files[path].clone();
                     let mut b = d[off..(off + len).min(d.len())].to_vec();
                     let crc = crc32fast::hash(&b);
@@ -511,7 +594,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join(&f.name);
         let mut last = 0;
-        let crc = b.download(&f, &dest, &mut |d, _| last = d).unwrap();
+        let crc = b.download(&f, &dest, &mut None, &mut |d, _| last = d).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), tricky(40_000));
         assert_eq!(last, 40_000);
         assert!(b.mark_sent(&f, crc).unwrap());
@@ -527,8 +610,72 @@ mod tests {
         let f = b.recordings().unwrap().remove(0);
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join(&f.name);
-        assert!(b.download(&f, &dest, &mut |_, _| ()).is_err());
+        assert!(b.download(&f, &dest, &mut None, &mut |_, _| ()).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_continues_where_it_stopped() {
+        let st = state(40_000);
+        let mut b = board(st.clone());
+        let f = b.recordings().unwrap().remove(0);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(&f.name);
+        let mut kept = None;
+
+        // Record is pressed after the first block...
+        st.lock().unwrap().record_after = Some(1);
+        assert!(b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap_err().is::<Busy>());
+        st.lock().unwrap().record_after = None;
+        // ...then the cable is plugged in after the second.
+        let mut blocks = 0;
+        b.give_way = Some(Box::new(move || {
+            blocks += 1;
+            blocks > 1
+        }));
+        assert!(b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap_err().is::<GiveWay>());
+        assert!(!dest.exists());
+
+        board(st.clone()).download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), tricky(40_000));
+        assert_eq!(st.lock().unwrap().gets, [0, CHUNK, 2 * CHUNK]);
+    }
+
+    #[test]
+    fn recording_right_after_the_last_block_keeps_the_copy() {
+        let st = state(40_000);
+        let mut b = board(st.clone());
+        let f = b.recordings().unwrap().remove(0);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(&f.name);
+        let mut kept = None;
+        st.lock().unwrap().record_after = Some(3); // all blocks are here, only the last check is missing
+        assert!(b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap_err().is::<Busy>());
+        assert!(!dest.exists());
+        st.lock().unwrap().record_after = None;
+        b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), tricky(40_000));
+        assert_eq!(st.lock().unwrap().gets, [0, CHUNK, 2 * CHUNK]);
+    }
+
+    #[test]
+    fn a_kept_part_of_another_file_is_not_used() {
+        let st = state(40_000);
+        let mut b = board(st.clone());
+        let f = b.recordings().unwrap().remove(0);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(&f.name);
+        let mut kept = None;
+        st.lock().unwrap().record_after = Some(1);
+        b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap_err();
+        let other = vec![7u8; 40_000]; // same name and size
+        {
+            let mut s = st.lock().unwrap();
+            s.record_after = None;
+            s.files.insert(f.path.clone(), other.clone());
+        }
+        b.download(&f, &dest, &mut kept, &mut |_, _| ()).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), other);
     }
 
     #[test]

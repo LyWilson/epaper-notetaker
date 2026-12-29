@@ -9,9 +9,11 @@ rust-version.workspace = true
 [dependencies]
 anthropic = { version = "0.5", features = ["schemars"] }
 anyhow = "1"
+btleplug = "0.13"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 crc32fast = "1"
 flate2 = "1"
+futures = "0.3"
 ogg = "0.9"
 opus = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -22,9 +24,13 @@ serialport = "4.10"
 sha2 = "0.10"
 sherpa-onnx = "2.0.4"
 tar = "0.4"
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+uuid = "1"
 ureq = { version = "3", features = ["json"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Devices_Bluetooth", "Devices_Enumeration", "Foundation"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -43,6 +43,8 @@ pub struct Config {
     pub claude_model: String,
     pub auto_import: bool,
     pub welcomed: bool,
+    /// The recorder paired over Bluetooth, as this system names it.
+    pub bluetooth: Option<String>,
 }
 
 impl Default for Config {
@@ -56,6 +58,7 @@ impl Default for Config {
             claude_model: "claude-sonnet-5-6".into(),
             auto_import: true,
             welcomed: false,
+            bluetooth: None,
         }
     }
 }

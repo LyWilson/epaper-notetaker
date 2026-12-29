@@ -275,10 +275,10 @@ function recorderPage() {
   const b = S.board;
   const out = [h('h1', {}, t('recorder'))];
   if (!b.connected) {
-    out.push(h('div', { class: 'screen', 'aria-hidden': 'true' }, h('div', { class: 'mid' }, t('notConnected'))), h('p', {}, t('plug')),
+    out.push(h('div', { class: 'screen', 'aria-hidden': 'true' }, h('div', { class: 'mid' }, t('notConnected'))), h('p', {}, t(b.paired ? 'plugOrNear' : 'plug')),
       b.error && h('p', { class: 'warn' }, t('portProblem', b.error)), h('h2', {}, t('installFw')), h('p', {}, t('noFw')), h('p', {}, h('br')), btn(t('installFw'), () => call('open', { what: 'firmware' })));
   } else {
-    out.push(h('div', { class: 'screen' }, h('div', { class: 'top' }, h('span', {}, b.recording ? 'REC' : t('ready')), b.battery && h('span', {}, `${b.battery.pct} %`)), h('div', { class: 'mid' }, b.recording ? t('recording') : t('connected'))),
+    out.push(h('div', { class: 'screen' }, h('div', { class: 'top' }, h('span', {}, b.recording ? 'REC' : t('ready')), b.battery && h('span', {}, `${b.battery.pct} %`)), h('div', { class: 'mid' }, b.recording ? t('recording') : t('connected')), h('div', {}, t(b.wireless ? 'overBluetooth' : 'overCable'))),
       b.recording && h('p', {}, t('recNow')),
       b.no_card && h('p', { class: 'warn' }, t('noCard')),
       !b.firmware && h('div', { class: 'warn' }, h('p', {}, t('oldFw')), btn(t('installFw'), () => call('open', { what: 'firmware' }))),
@@ -286,8 +286,20 @@ function recorderPage() {
       b.no_card ? null : b.waiting.length ? b.waiting.map((f) => h('div', { class: 'file' }, h('span', {}, fileDate(f.name), h('span', { class: 'soft small' }, `  ${size(f.size)}`)),
         f.imported ? h('span', { class: 'soft' }, t('copied')) : S.copy?.name === f.name ? h('progress', { max: S.copy.total, value: S.copy.done }) : !S.cfg.auto_import && btn(t('copy'), (e) => { e.target.disabled = true; call('import_recording', { name: f.name }); }))) : h('p', { class: 'soft' }, t('cardEmpty')));
   }
+  out.push(...bluetooth(b));
   out.push(h('h2', {}, ''), check('auto-import', t('autoImport'), S.cfg.auto_import, (v) => setCfg({ auto_import: v })), h('p', {}, h('br')), btn(t('addFile'), addFile));
   return [h('section', { class: 'page' }, out.flat())];
+}
+function bluetooth(b) {
+  const pair = (label) => btn(t(b.pairing ? 'pairing' : label), async (e) => { e.target.disabled = true; e.target.textContent = t('pairing'); await call('pair_bluetooth'); });
+  const out = [h('h2', {}, t('bluetooth'))];
+  if (b.wireless) out.push(h('p', {}, t('btOn')), S.copy && h('p', { class: 'soft' }, t('btSlow')));
+  else if (b.connected && !b.can_pair) return [...out, h('p', {}, t('btOldFw')), btn(t('installFw'), () => call('open', { what: 'firmware' }))];
+  else out.push(h('p', {}, t(b.paired ? 'btPaired' : b.connected ? 'btPair' : 'btPlug')));
+  if (b.bluetooth_error) out.push(h('p', { class: 'warn' }, t('btProblem', b.bluetooth_error)));
+  const acts = [b.connected && !b.wireless && pair(b.paired ? 'pairAgain' : 'pair'), b.paired && !b.pairing && btn(t('btForget'), () => ask(t('btForgetSure'), t('btForgetText'), t('btForget'), async () => { await call('forget_bluetooth'); render(); }))];
+  if (acts.some(Boolean)) out.push(h('div', { class: 'row' }, ...acts));
+  return out;
 }
 const fileDate = (n) => { const m = n.match(/^(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)/); return m ? when(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`) : n; };
 
@@ -367,6 +379,7 @@ const soon = () => { clearTimeout(redraw); redraw = setTimeout(render, 120); };
 const busy = () => $('dialog').open || ['TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || (document.activeElement?.type === 'password');
 const events = {
   board: (e) => { S.board = e.board; if (!e.board.connected) S.copy = null; if (!busy()) soon(); },
+  paired: (e) => { toast(e.error ? t('pairFailed', e.error) : t('pairDone')); soon(); },
   library: () => { if (!busy()) soon(); },
   copying: (e) => { const first = S.copy?.name !== e.name; S.copy = e.done >= e.total ? null : e; drawStatus(); if (first || !S.copy) soon(); },
   working: (e) => { const first = S.work?.id !== e.id || S.work?.step !== e.step; S.work = e; drawStatus(); if (first && !busy()) soon(); },

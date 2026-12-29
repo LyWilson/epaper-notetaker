@@ -28,7 +28,7 @@ jobs:
         run: |
           gh release download --pattern 'recorder-firmware-*.bin' --dir fw
           file=$(ls fw/*.bin); version=$(basename "$file" .bin); version=${version#recorder-firmware-}
-          mv "$file" site/recorder.bin
+          python3 tools/site_firmware.py "$file"
           sed -i "s/VERSION/$version/" site/manifest.json
           cp app/ui/logo.png site/
       - uses: actions/configure-pages@v6

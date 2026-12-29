@@ -12,11 +12,9 @@
 #include "storage.h"
 
 #define LOG_FILE STORAGE_MOUNT "/battery.csv"
-#define EVERY_US (60 * 1000000LL)
 
 static SemaphoreHandle_t s_lock;
 static bool s_on;
-static int64_t s_next;
 
 static bool add_line(void)
 {
@@ -43,8 +41,8 @@ void batlog_start(void)
 
 void batlog_tick(void)
 {
-    if (!s_lock || esp_timer_get_time() < s_next) return;
-    s_next = esp_timer_get_time() + EVERY_US;
+    static unsigned n;
+    if (!s_lock || n++ % 4) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_on) add_line();
     xSemaphoreGive(s_lock);

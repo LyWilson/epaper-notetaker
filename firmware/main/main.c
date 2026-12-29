@@ -68,7 +68,6 @@ static void display_task(void *arg)
     while (1) {
         xQueueReceive(s_draw, &scr, portMAX_DELAY);
         s_display_busy = true;
-        s_ui.bat_pct = power_battery_pct();
         s_ui.rec_s = recorder_elapsed_s();
         ui_render(scr, &s_ui, fb);
         bool full = partials >= FULL_REFRESH_EVERY && scr != SCR_REC;
@@ -80,6 +79,7 @@ static void display_task(void *arg)
     }
 }
 
+static void battery_tick(void *arg) { post(EV_BATTERY); }
 static void minute_tick(void *arg) { post(EV_TICK_MINUTE); }
 /* The charger's status pin only drives the LED; the only power signal the chip sees is
  * an active USB link (computer). A wall charger is not detected. */
@@ -103,6 +103,7 @@ void app_main(void)
     ui_screen_t boot = SCR_BOOTING;
     xQueueOverwrite(s_draw, &boot);
 
+    s_ui.bat_pct = power_battery_pct();
     storage_mount();
     audio_in_init(16000, MIC_GAIN_DB);
     batlog_start();
@@ -119,18 +120,24 @@ void app_main(void)
     esp_timer_create(&pargs, &ptmr);
     esp_timer_start_periodic(ptmr, 5ULL * 1000 * 1000);   /* started at each recording start so ticks land on whole minutes */
 
+    const esp_timer_create_args_t bargs = { .callback = battery_tick, .name = "battery" };
+    esp_timer_handle_t btmr;
+    esp_timer_create(&bargs, &btmr);
+    esp_timer_start_periodic(btmr, 15ULL * 1000 * 1000);
+
     app_sm_t sm;
     app_sm_init(&sm);
+    sm.shown_pct = s_ui.bat_pct;
     s_ui.pending = count_pending();
     ui_screen_t idle = SCR_IDLE;
     xQueueOverwrite(s_draw, &idle);
 
     while (1) {
         app_event_t ev;
-        batlog_tick();
-        if (!xQueueReceive(s_events, &ev, pdMS_TO_TICKS(5000))) continue;
+        xQueueReceive(s_events, &ev, portMAX_DELAY);
+        if (ev == EV_BATTERY) { s_ui.bat_pct = power_battery_pct(); batlog_tick(); }
         if (ev == EV_FILES_SENT) s_ui.pending = count_pending();
-        app_inputs_t in = { .sd_present = storage_mount() == ESP_OK && storage_present(),
+        app_inputs_t in = { .sd_present = ev != EV_BATTERY && storage_mount() == ESP_OK && storage_present(),
                             .display_busy = s_display_busy, .bat_pct = s_ui.bat_pct, .pending = s_ui.pending };
         app_actions_t a = app_sm_step(&sm, ev, now_ms(), &in);
         if (a.start_rec) {

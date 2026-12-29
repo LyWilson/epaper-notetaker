@@ -16,41 +16,59 @@ NAMES = {"rec": "recording", "idle": "idle"}
 PERCENT = (100, 85, 70, 55, 40, 25, 12, 3, 0)
 FULL_MV = 4000  # a run that starts lower was not fully charged
 MIN_S = 600
-CHARGED_MV = 100  # a rise that only a wall charger explains: the recorder cannot see one
+TURN_MV = 80  # a rise like this only comes from a wall charger, which the recorder cannot see
+EMPTY_MV = 3600  # no recorder switches itself off above this
 
 
 def read(text):
     """[(seconds since it was switched on, state, millivolts)]; a line cut by the power loss is skipped."""
     rows = []
-    for line in text.splitlines():
-        f = line.split(",")
-        if len(f) == 4 and f[1].isdigit() and f[3].isdigit() and f[2] in ("usb", *NAMES):
+    for line in text.splitlines(keepends=True):
+        f = line.strip().split(",")
+        if line.endswith("\n") and len(f) == 4 and f[1].isdigit() and f[3].isdigit() and f[2] in ("on", "usb", *NAMES):
             rows.append((int(f[1]), f[2], int(f[3])))
     return rows
+
+
+def falling(points):
+    """The stretches in which the battery went down, without the time on a wall charger in between."""
+    legs, start, low = [], 0, 0
+    charging = False
+    for i, (_, mv) in enumerate(points):
+        if charging:
+            top = max(top, mv)
+            if mv >= top - 10:  # full and still plugged in counts as charging
+                start = i
+            elif mv <= top - 30:
+                charging, low = False, i
+        elif mv <= points[low][1]:
+            low = i
+        elif mv >= points[low][1] + TURN_MV:
+            legs.append(points[start : low + 1])
+            charging, start, top = True, i, mv
+    if not charging:
+        legs.append(points[start:])
+    return legs
 
 
 def runs(rows):
     """Stretches of one use on battery: (state, [(seconds, millivolts)], lasted until the battery was empty)."""
     boot, tagged = 0, []
     for i, (up, state, mv) in enumerate(rows):
-        boot += i > 0 and up < rows[i - 1][0]
-        tagged.append((boot, state, up, mv))
+        boot += state == "on" or (i > 0 and up < rows[i - 1][0])
+        if state != "on":
+            tagged.append((boot, state, up, mv))
     groups = [(k, [(up, mv) for _, _, up, mv in g]) for k, g in groupby(tagged, key=lambda r: r[:2])]
     out = []
     for i, ((boot, state), points) in enumerate(groups):
+        if state == "usb":
+            continue
         last_of_boot = i + 1 == len(groups) or groups[i + 1][0][0] != boot
-        points = discharge(points)
-        if state != "usb" and points[-1][0] - points[0][0] >= MIN_S:
-            out.append((state, points, last_of_boot))
+        for leg in falling(points):
+            empty = last_of_boot and leg[-1] == points[-1] and leg[-1][1] <= EMPTY_MV
+            if leg[-1][0] - leg[0][0] >= MIN_S:
+                out.append((state, leg, empty))
     return out
-
-
-def discharge(points):
-    """Without the part before it was taken off a wall charger."""
-    top = max(mv for _, mv in points)
-    if top - points[0][1] < CHARGED_MV:
-        return points
-    return points[max(i for i, (_, mv) in enumerate(points) if mv >= top - 10) :]
 
 
 def curve(points):

@@ -37,3 +37,37 @@ def test_two_runs_after_each_other_stay_apart():
 def test_lines_without_a_clock_or_cut_short_are_handled():
     assert read(HEADER + ",60,idle,4051\n2026-12-29 14:0\x00\xff\n2026-12-29 14:02:00,120,rec\n") == [(60, "idle", 4051)]
     assert "Nothing measured" in report(HEADER)
+
+
+def test_a_wall_charger_after_the_run_does_not_count_either():
+    for full in (4060, 4000):
+        text = HEADER + log("idle", 300, full, 3300) + log("idle", 90, 3310, 4100, 18060) + log("usb", 5, 4100, 4100, 23520)
+        [(_, points, empty)] = runs(read(text))
+        assert (len(points), points[0][1], points[-1][1], empty) == (301, full, 3300, False)
+
+
+def test_a_slow_run_after_charging_starts_where_the_charger_was_removed():
+    text = HEADER + log("idle", 60, 3300, 4100) + log("idle", 120, 4100, 4095, 3660) + log("idle", 1000, 4060, 3260, 10920)
+    [(_, points, empty)] = runs(read(text))
+    assert 1000 <= len(points) <= 1003 and empty
+
+
+def test_a_number_cut_short_is_not_a_voltage():
+    text = HEADER + log("rec", 200, 4060, 3260) + "2026-12-29 17:26:00,12060,rec,3"
+    assert "recording: 3 h 20 min, 4060 to 3260 mV" in report(text)
+
+
+def test_reading_right_after_plugging_in_is_not_an_empty_battery():
+    assert "stopped before" in report(HEADER + log("idle", 60, 4060, 3900))
+
+
+def test_a_short_start_before_the_run_stays_apart():
+    on = "2026-12-29 14:00:00,2,on,4060\n"
+    text = HEADER + on + log("idle", 1, 4060, 4060, 15) + on + log("idle", 120, 3600, 3260, 90)
+    assert "idle: 2 h 00 min, 3600 to 3260 mV" in report(text) and "curve" not in report(text)
+
+
+def test_a_wavering_voltage_is_one_run():
+    wave = "".join(f",{i * 60},rec,{4050 - i * 3 + (25 if i % 7 == 0 else 0)}\n" for i in range(250))
+    [(_, points, empty)] = runs(read(HEADER + wave))
+    assert len(points) == 250 and empty

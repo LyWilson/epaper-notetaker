@@ -65,6 +65,7 @@ On Linux, your user must be allowed to use serial ports: `sudo usermod -aG dialo
 | `laptop/` | Earlier Python service, replaced by the app; still works |
 | `tools/dashboard.py` | Earlier local web page for downloads, replaced by the app |
 | `tools/devctl.py` | Command-line access to the board's USB console (list, get, set clock, test recordings) |
+| `tools/battery.py` | Measures how long the battery lasts, from a log the recorder keeps on its card |
 | `tools/gen_font.py`, `tools/make_icon.py` | Generate the bitmap fonts and the dashboard icon |
 | `tools/findings.md` | Hardware notes: pin map, mic levels, measurements |
 | `docs/` | Design and implementation plans |
@@ -95,7 +96,7 @@ idf.py set-target esp32s3
 idf.py -p COM15 build flash
 ```
 
-On-board tests: `cd firmware/test_app && idf.py -p COM15 build flash`, then read the serial
+The tests run without a board in the emulator (`firmware/test_app/emulator.sh`), and on one: `cd firmware/test_app && idf.py -p COM15 build flash`, then read the serial
 output (`python tools/serial_read.py 20`).
 
 ## Earlier Python tools

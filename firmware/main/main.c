@@ -3,6 +3,7 @@
 #include <string.h>
 #include "app_sm.h"
 #include "audio_in.h"
+#include "batlog.h"
 #include "ble_link.h"
 #include "button.h"
 #include "devctl.h"
@@ -104,6 +105,7 @@ void app_main(void)
 
     storage_mount();
     audio_in_init(16000, MIC_GAIN_DB);
+    batlog_start();
     recorder_set_error_cb(on_rec_error);
     devctl_set_sent_cb(on_sent);
     button_init(s_events);
@@ -125,7 +127,8 @@ void app_main(void)
 
     while (1) {
         app_event_t ev;
-        xQueueReceive(s_events, &ev, portMAX_DELAY);
+        batlog_tick();
+        if (!xQueueReceive(s_events, &ev, pdMS_TO_TICKS(5000))) continue;
         if (ev == EV_FILES_SENT) s_ui.pending = count_pending();
         app_inputs_t in = { .sd_present = storage_mount() == ESP_OK && storage_present(),
                             .display_busy = s_display_busy, .bat_pct = s_ui.bat_pct, .pending = s_ui.pending };

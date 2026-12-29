@@ -34,16 +34,18 @@ def falling(points):
     """The stretches in which the battery went down, without the time on a wall charger in between."""
     legs, start, low = [], 0, 0
     charging = False
-    for i, (_, mv) in enumerate(points):
+    # The middle of three neighbours, so that one odd reading changes nothing.
+    level = [statistics.median(mv for _, mv in points[max(i - 1, 0) : i + 2]) for i in range(len(points))]
+    for i, mv in enumerate(level):
         if charging:
             top = max(top, mv)
             if mv >= top - 10:  # full and still plugged in counts as charging
                 start = i
             elif mv <= top - 30:
                 charging, low = False, i
-        elif mv <= points[low][1]:
+        elif mv <= level[low]:
             low = i
-        elif mv >= points[low][1] + TURN_MV:
+        elif mv >= level[low] + TURN_MV:
             legs.append(points[start : low + 1])
             charging, start, top = True, i, mv
     if not charging:

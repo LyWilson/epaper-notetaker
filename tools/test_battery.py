@@ -71,3 +71,10 @@ def test_a_wavering_voltage_is_one_run():
     wave = "".join(f",{i * 60},rec,{4050 - i * 3 + (25 if i % 7 == 0 else 0)}\n" for i in range(250))
     [(_, points, empty)] = runs(read(HEADER + wave))
     assert len(points) == 250 and empty
+
+
+def test_one_odd_reading_does_not_split_a_run():
+    for odd in (90, -300):
+        rows = "".join(f",{i * 60},rec,{4050 - i * 3 + (odd if i == 100 else 0)}\n" for i in range(250))
+        [(_, points, empty)] = runs(read(HEADER + rows))
+        assert len(points) == 250 and empty

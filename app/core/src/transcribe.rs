@@ -94,7 +94,7 @@ pub fn transcribe(
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<(Vec<Segment>, f64)> {
     let total = crate::audio::duration(audio)?.max(0.1);
-    let mut file = OpusFile::open(audio)?;
+    let mut file = OpusFile::open_louder(audio)?;
     let vad = VoiceActivityDetector::create(
         &VadModelConfig {
             silero_vad: SileroVadModelConfig {

@@ -8,11 +8,53 @@ use ogg::PacketReader;
 
 pub const RATE: usize = 16_000;
 
+/// Level that the loudest speech is raised to (-20 dB). Someone at 1 m from the recorder is at -50 dB: hard to hear, and the
+/// pause detector and the speech engine then miss words.
+const SPEECH_LEVEL: f32 = 0.1;
+const MAX_GAIN: f32 = 63.0; // 36 dB
+
 pub struct OpusFile {
     reader: PacketReader<BufReader<File>>,
     decoder: opus::Decoder,
     skip: usize,
     buf: Vec<f32>,
+    gain: f32,
+}
+
+/// How much to raise a recording, the same from start to end. Listens to at most 400 moments, so hours take seconds.
+fn auto_gain(path: &Path) -> Result<f32> {
+    let total = (duration(path)? * RATE as f64) as usize;
+    let every = (total / 400).max(RATE);
+    let mut f = OpusFile::open(path)?;
+    let mut levels = Vec::new();
+    let (mut at, mut next) = (0, 0);
+    let (mut sum, mut n) = (0f32, 0);
+    // The decoder needs a little sound before it is accurate.
+    while let Some(b) = if at + RATE / 5 < next { f.skip_block() } else { f.next_block() } {
+        at += b.len();
+        if at > next {
+            sum += b.iter().map(|x| x * x).sum::<f32>();
+            n += b.len();
+        }
+        if n >= RATE * 2 / 5 {
+            levels.push((sum / n as f32).sqrt());
+            (sum, n) = (0.0, 0);
+            next += every;
+        }
+    }
+    // The loud moments are the speech, also when most of the recording is silence. Skip the very loudest: a door.
+    levels.sort_by(|a, b| b.total_cmp(a));
+    let speech = levels.get((levels.len() / 50).max(2)).or(levels.last()).copied().unwrap_or(0.0);
+    Ok((SPEECH_LEVEL / speech.max(1e-6)).clamp(1.0, MAX_GAIN))
+}
+
+/// Someone close to the recorder gets rounded off instead of crackling.
+fn raise(x: f32, gain: f32) -> f32 {
+    let y = x * gain;
+    if gain == 1.0 || y.abs() <= 0.6 {
+        return y;
+    }
+    (0.6 + 0.4 * ((y.abs() - 0.6) / 0.4).tanh()).copysign(y)
 }
 
 impl OpusFile {
@@ -33,7 +75,14 @@ impl OpusFile {
             decoder: opus::Decoder::new(RATE as u32, opus::Channels::Mono)?,
             skip: pre_skip / 3,
             buf: vec![0.0; RATE * 120 / 1000],
+            gain: 1.0,
         })
+    }
+
+    /// The same, with quiet recordings made louder.
+    pub fn open_louder(path: &Path) -> Result<Self> {
+        let gain = auto_gain(path)?;
+        Ok(Self { gain, ..Self::open(path)? })
     }
 
     /// Pass over a block without decoding it; the samples returned are silence of the right length.
@@ -64,7 +113,7 @@ impl OpusFile {
             let cut = self.skip.min(n);
             self.skip -= cut;
             if n > cut {
-                return Some(self.buf[cut..n].to_vec());
+                return Some(self.buf[cut..n].iter().map(|x| raise(*x, self.gain)).collect());
             }
         }
     }
@@ -74,7 +123,7 @@ impl OpusFile {
 pub fn wav_slice(path: &Path, from_s: f64, len_s: f64) -> Result<Vec<u8>> {
     let from = (from_s.max(0.0) * RATE as f64) as usize;
     let to = from + (len_s.max(0.0) * RATE as f64) as usize;
-    let mut f = OpusFile::open(path)?;
+    let mut f = OpusFile::open_louder(path)?;
     let warm_up = from.saturating_sub(RATE / 5); // the decoder needs a little sound before it is accurate
     let mut at = 0;
     let mut pcm: Vec<u8> = Vec::new();
@@ -162,6 +211,57 @@ mod tests {
         }
         assert!(loud > 0.0 && diff < loud * 0.01, "{diff} {loud}");
         assert_eq!(wav_slice(&fixture(), 500.0, 5.0).unwrap().len(), 44);
+    }
+
+    /// The board recording again, encoded by the same codec at another level.
+    fn at_level(dir: &Path, change_db: f32, silence_s: usize) -> std::path::PathBuf {
+        let mut pcm = vec![0f32; silence_s * RATE];
+        let mut f = OpusFile::open(&fixture()).unwrap();
+        while let Some(b) = f.next_block() {
+            pcm.extend(b.iter().map(|x| x * 10f32.powf(change_db / 20.0)));
+        }
+        let p = dir.join(format!("{change_db}_{silence_s}.opus"));
+        let mut w = ogg::PacketWriter::new(File::create(&p).unwrap());
+        let mut head = b"OpusHead\x01\x01\0\0".to_vec();
+        head.extend((RATE as u32).to_le_bytes());
+        head.extend([0, 0, 0]);
+        w.write_packet(head, 1, ogg::PacketWriteEndInfo::EndPage, 0).unwrap();
+        w.write_packet(b"OpusTags\0\0\0\0\0\0\0\0".to_vec(), 1, ogg::PacketWriteEndInfo::EndPage, 0).unwrap();
+        let mut e = opus::Encoder::new(RATE as u32, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        e.set_bitrate(opus::Bitrate::Bits(20_000)).unwrap();
+        for (i, c) in pcm.as_chunks::<320>().0.iter().enumerate() {
+            let end =
+                if i % 50 == 49 { ogg::PacketWriteEndInfo::EndPage } else { ogg::PacketWriteEndInfo::NormalPacket };
+            w.write_packet(e.encode_vec_float(c, 1500).unwrap(), 1, end, (i as u64 + 1) * 960).unwrap();
+        }
+        p
+    }
+    fn level_db(wav: &[u8]) -> f32 {
+        let v: Vec<f32> = wav[44..].chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        10.0 * (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).log10()
+    }
+
+    #[test]
+    fn quiet_recordings_become_loud_enough_and_loud_ones_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        for change in [-15.0, -30.0] {
+            let db = level_db(&wav_slice(&at_level(dir.path(), change, 0), 0.0, 99.0).unwrap());
+            assert!((-30.0..-20.0).contains(&db), "{change}: {db}");
+        }
+        assert_eq!(auto_gain(&at_level(dir.path(), 6.0, 0)).unwrap(), 1.0);
+        // Ten minutes of silence first: the speech still sets the volume.
+        let (soon, late) = (at_level(dir.path(), -20.0, 0), at_level(dir.path(), -20.0, 600));
+        let (soon, late) = (auto_gain(&soon).unwrap(), auto_gain(&late).unwrap());
+        assert!(soon > 4.0 && (0.5..2.0).contains(&(late / soon)), "{soon} {late}");
+    }
+
+    #[test]
+    fn a_raised_voice_nearby_does_not_crackle() {
+        for i in -100..=100 {
+            let (a, b) = (raise(i as f32 / 100.0, 40.0), raise((i + 1) as f32 / 100.0, 40.0));
+            assert!(a <= b && a.abs() <= 1.0);
+        }
+        assert_eq!(raise(0.9, 1.0), 0.9);
     }
 
     #[test]

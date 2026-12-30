@@ -21,13 +21,12 @@ pub struct OpusFile {
     gain: f32,
 }
 
-/// How much to raise a recording, the same from start to end. Listens to at most 400 moments, so hours take seconds.
+/// How much to raise a recording, the same from start to end. Listens to 200 to 400 moments of a long one, and does
+/// not need to know its length, which a damaged file may have wrong.
 fn auto_gain(path: &Path) -> Result<f32> {
-    let total = (duration(path)? * RATE as f64) as usize;
-    let every = (total / 400).max(RATE);
     let mut f = OpusFile::open(path)?;
     let mut levels = Vec::new();
-    let (mut at, mut next) = (0, 0);
+    let (mut at, mut next, mut every) = (0, 0, RATE);
     let (mut sum, mut n) = (0f32, 0);
     // The decoder needs a little sound before it is accurate.
     while let Some(b) = if at + RATE / 5 < next { f.skip_block() } else { f.next_block() } {
@@ -39,13 +38,22 @@ fn auto_gain(path: &Path) -> Result<f32> {
         if n >= RATE * 2 / 5 {
             levels.push((sum / n as f32).sqrt());
             (sum, n) = (0.0, 0);
-            next += every;
+            if levels.len() == 400 {
+                levels = levels.into_iter().step_by(2).collect();
+                every *= 2;
+            }
+            next = levels.len() * every;
         }
     }
-    // The loud moments are the speech, also when most of the recording is silence. Skip the very loudest: a door.
+    if levels.is_empty() && n > 0 {
+        levels.push((sum / n as f32).sqrt());
+    }
+    // The loud moments are the speech, also when most of the recording is silence. One louder moment may be a door.
     levels.sort_by(|a, b| b.total_cmp(a));
-    let speech = levels.get((levels.len() / 50).max(2)).or(levels.last()).copied().unwrap_or(0.0);
-    Ok((SPEECH_LEVEL / speech.max(1e-6)).clamp(1.0, MAX_GAIN))
+    let door = usize::from(levels.len() >= 5);
+    let level = |i: usize| levels.get(i).map_or(1.0, |l| l.max(1e-6));
+    let most = 0.5 / level(door); // a few words in a long silence stay clean
+    Ok((SPEECH_LEVEL / level(door.max(levels.len() / 100))).min(most).clamp(1.0, MAX_GAIN))
 }
 
 /// Someone close to the recorder gets rounded off instead of crackling.
@@ -253,6 +261,21 @@ mod tests {
         let (soon, late) = (at_level(dir.path(), -20.0, 0), at_level(dir.path(), -20.0, 600));
         let (soon, late) = (auto_gain(&soon).unwrap(), auto_gain(&late).unwrap());
         assert!(soon > 4.0 && (0.5..2.0).contains(&(late / soon)), "{soon} {late}");
+    }
+
+    #[test]
+    fn a_loud_recording_with_little_speech_is_not_turned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = at_level(dir.path(), 6.0, 0);
+        let d = std::fs::read(&p).unwrap();
+        for part in [d.len() / 60, d.len() / 12] {
+            let short = dir.path().join("short.opus");
+            std::fs::write(&short, &d[..part]).unwrap();
+            assert!(auto_gain(&short).unwrap() < 3.0, "{part} bytes");
+        }
+        // Half a minute of speech in 50 minutes.
+        let long = auto_gain(&at_level(dir.path(), 6.0, 3000)).unwrap();
+        assert!(long < 3.0, "{long}");
     }
 
     #[test]

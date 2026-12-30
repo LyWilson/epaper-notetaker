@@ -46,7 +46,7 @@ static uint16_t count_pending(void)
     return n;
 }
 
-/* "Éteint" is on the panel (e-paper keeps it unpowered). On battery, releasing the hold
+/* The last screen ("Éteint" or "Batterie faible") is on the panel (e-paper keeps it unpowered). On battery, releasing the hold
  * pin cuts power. On USB the board stays powered, so deep-sleep until PWR is pressed. */
 static void power_down(void)
 {
@@ -74,7 +74,7 @@ static void display_task(void *arg)
         epd_draw(fb, !full);
         partials = full ? 0 : partials + 1;
         s_display_busy = false;
-        if (s_power_off && scr == SCR_OFF) power_down();
+        if (s_power_off && (scr == SCR_OFF || scr == SCR_BAT_LOW)) power_down();
         post(EV_REFRESH_DONE);
     }
 }
@@ -138,7 +138,8 @@ void app_main(void)
         if (ev == EV_BATTERY) { s_ui.bat_pct = power_battery_pct(); batlog_tick(); }
         if (ev == EV_FILES_SENT) s_ui.pending = count_pending();
         app_inputs_t in = { .sd_present = ev != EV_BATTERY && storage_mount() == ESP_OK && storage_present(),
-                            .display_busy = s_display_busy, .bat_pct = s_ui.bat_pct, .pending = s_ui.pending };
+                            .display_busy = s_display_busy, .bat_pct = s_ui.bat_pct, .pending = s_ui.pending,
+                            .bat_mv = ev == EV_BATTERY ? power_battery_mv() : 0, .usb = s_ui.usb };
         app_actions_t a = app_sm_step(&sm, ev, now_ms(), &in);
         if (a.start_rec) {
             char path[48];

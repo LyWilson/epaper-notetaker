@@ -1,4 +1,5 @@
 #include "app_sm.h"
+#include "bat_curve.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,8 +27,8 @@ static void go(app_sm_t *sm, app_actions_t *a, const app_inputs_t *in, app_state
 app_actions_t app_sm_step(app_sm_t *sm, app_event_t ev, uint32_t now_ms, const app_inputs_t *in)
 {
     app_actions_t a = {0};
-    /* Shutting down: ignore everything except finishing a postponed "Éteint" draw. */
-    if (sm->state == ST_OFF && ev != EV_REFRESH_DONE) { a.screen = SCR_OFF; return a; }
+    /* Shutting down: ignore everything except finishing a postponed last draw. */
+    if (sm->state == ST_OFF && ev != EV_REFRESH_DONE) { a.screen = sm->screen; return a; }
     switch (ev) {
     case EV_PRESS:
         if (sm->toggled_once && now_ms - sm->last_toggle_ms < APP_TOGGLE_GUARD_MS) break;
@@ -58,7 +59,6 @@ app_actions_t app_sm_step(app_sm_t *sm, app_event_t ev, uint32_t now_ms, const a
             a.redraw = true;
         }
         break;
-    case EV_BAT_LOW:
     case EV_IDLE_TIMEOUT:
         break;                                      /* Task 6 */
     case EV_POWER_OFF:
@@ -71,6 +71,14 @@ app_actions_t app_sm_step(app_sm_t *sm, app_event_t ev, uint32_t now_ms, const a
         want_redraw(sm, &a, in);                    /* icon or count changes, screen stays */
         break;
     case EV_BATTERY:
+        /* 0 is a failed reading. On a computer's cable the battery is charging. */
+        sm->low_count = in->bat_mv && in->bat_mv < BAT_EMPTY_MV && !in->usb ? sm->low_count + 1 : 0;
+        if (sm->low_count >= APP_BAT_LOW_COUNT) {
+            if (sm->state == ST_RECORDING) a.stop_rec = true;
+            a.power_off = true;
+            go(sm, &a, in, ST_OFF, SCR_BAT_LOW);
+            break;
+        }
         if (abs(in->bat_pct - sm->shown_pct) >= APP_BAT_STEP) want_redraw(sm, &a, in);
         break;
     }

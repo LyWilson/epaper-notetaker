@@ -143,3 +143,35 @@ TEST_CASE("battery change reaches the idle screen", "[app_sm]")
     TEST_ASSERT_TRUE(app_sm_step(&sm, EV_REFRESH_DONE, 5000, &in).redraw);
     TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 6000, &in).redraw);
 }
+
+TEST_CASE("empty battery saves the recording and switches off", "[app_sm]")
+{
+    app_sm_t sm; app_sm_init(&sm);
+    app_inputs_t in = ok_in();
+    app_sm_step(&sm, EV_PRESS, 5000, &in);
+    in.bat_mv = 3290;
+    TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 6000, &in).power_off);
+    TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 21000, &in).power_off);
+    in.display_busy = true;                         /* the screen says why, even when it is busy at first */
+    app_actions_t a = app_sm_step(&sm, EV_BATTERY, 36000, &in);
+    TEST_ASSERT_TRUE(a.stop_rec && a.power_off);
+    TEST_ASSERT_FALSE(a.redraw);
+    TEST_ASSERT_FALSE(app_sm_step(&sm, EV_PRESS, 37000, &in).start_rec);
+    in.display_busy = false;
+    a = app_sm_step(&sm, EV_REFRESH_DONE, 38000, &in);
+    TEST_ASSERT_TRUE(a.redraw);
+    TEST_ASSERT_EQUAL(SCR_BAT_LOW, a.screen);
+}
+
+TEST_CASE("a dip, a failed reading or the cable does not switch off", "[app_sm]")
+{
+    app_sm_t sm; app_sm_init(&sm);
+    app_inputs_t in = ok_in();
+    static const uint32_t mv[] = { 3290, 3290, 3310, 3290, 3290, 0, 3290, 3290 };
+    for (int i = 0; i < 8; i++) {
+        in.bat_mv = mv[i];
+        TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 15000 * i, &in).power_off);
+    }
+    in.usb = true;
+    for (int i = 0; i < 5; i++) TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 200000 + i, &in).power_off);
+}

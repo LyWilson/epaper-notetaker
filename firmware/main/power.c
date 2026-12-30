@@ -1,4 +1,5 @@
 #include "power.h"
+#include "bat_curve.h"
 #include "board.h"
 #include "driver/gpio.h"
 
@@ -40,14 +41,6 @@ uint32_t power_battery_mv(void)
     return n ? (uint32_t)(2 * sum / n) : 0;
 }
 
-/* Resting LiPo curve, top anchored to the voltage this board reads when its charger
- * reports done (4.06 V, charge LED off). Rough until the Task 6 endurance run measures
- * the real discharge curve. */
-static const struct { uint16_t mv; uint8_t pct; } k_curve[] = {
-    {4060, 100}, {3950, 85}, {3850, 70}, {3780, 55}, {3720, 40},
-    {3670, 25}, {3620, 12}, {3500, 3}, {3300, 0},
-};
-
 uint8_t power_battery_pct(void)
 {
     /* Exponential average: a single reading taken under load (recording, panel refresh)
@@ -56,12 +49,5 @@ uint8_t power_battery_pct(void)
     int32_t mv = (int32_t)power_battery_mv();
     if (mv == 0) return 0;
     avg = avg < 0 ? mv : avg + (mv - avg) / 4;
-    if (avg >= k_curve[0].mv) return 100;
-    for (size_t i = 1; i < sizeof(k_curve) / sizeof(k_curve[0]); i++) {
-        if (avg >= k_curve[i].mv) {
-            int32_t hi = k_curve[i - 1].mv, lo = k_curve[i].mv;
-            return (uint8_t)(k_curve[i].pct + (avg - lo) * (k_curve[i - 1].pct - k_curve[i].pct) / (hi - lo));
-        }
-    }
-    return 0;
+    return bat_curve_pct(avg);
 }

@@ -43,6 +43,8 @@ On Linux, your user must be allowed to use serial ports: `sudo usermod -aG dialo
 ## The recorder
 
 - Hold **PWR** 2 s to switch off (the screen shows `Éteint`).
+- One charge records for about 5 hours (measured once, 400 mAh battery). When the battery is empty, the recorder saves the recording,
+  shows `Batterie faible` and switches itself off.
 - Audio is saved on the SD card as Ogg Opus (16 kHz mono, 20 kbps, about 9 MB per hour).
 - Once the app has a verified copy, the recording moves to the `/sent` folder of the card and the
   `à envoyer` count goes down. Nothing is deleted from the card.

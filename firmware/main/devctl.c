@@ -1,5 +1,6 @@
 #include "devctl.h"
 #include "power.h"
+#include "batlog.h"
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -305,6 +306,12 @@ void devctl_handle(const devctl_io_t *io, char *line)
         out(io, "@@OK fail-after set\n");
     } else if (strcmp(line, "BAT") == 0) {
         outf(io, "@@OK bat %lu mV %u%%\n", (unsigned long)power_battery_mv(), power_battery_pct());
+    } else if (strcmp(line, "BATLOG ON") == 0) {
+        out(io, batlog_on() ? "@@OK batlog on\n" : "@@ERR cannot write to the card\n");
+    } else if (strcmp(line, "BATLOG OFF") == 0) {
+        char kept[48];
+        if (batlog_off(kept, sizeof(kept))) outf(io, "@@OK batlog kept as %s\n", kept);
+        else out(io, "@@ERR batlog is not on\n");
     } else if (strncmp(line, "CRC ", 4) == 0) {
         cmd_crc(io, line + 4);
     } else if (strncmp(line, "GET ", 4) == 0) {

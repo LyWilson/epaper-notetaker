@@ -4,6 +4,7 @@
 /* Line-based console over USB-Serial-JTAG (COM15) and, for the harmless part of it, Bluetooth (ble_link.h).
  * Commands: PING | STATUS | BAT | TIME y m d h m s wday | LS [dir] | INFO | GET <path> [off len] | CRC <path>
  *           SENT <path> <crc32hex> | FORMAT YES | REC <seconds> <gain_db> | RECOPUS | RECSTART | FAILAFTER
+ *           BATLOG ON|OFF (USB only: battery measurement, batlog.h)
  *           PAIR (USB only: lets a computer pair over Bluetooth for a minute) | HEAP
  * STATUS: "@@OK status <version> rec <path or ->[ ble]"; "ble" when Bluetooth works.
  * SENT: the computer has a good copy; the file moves from /rec to /sent. Nothing is ever deleted.

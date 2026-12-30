@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { EV_PRESS, EV_SD_ERROR, EV_SD_FULL, EV_TICK_MINUTE, EV_BAT_LOW, EV_REFRESH_DONE, EV_IDLE_TIMEOUT, EV_POWER_CHANGED, EV_POWER_OFF, EV_FILES_SENT } app_event_t;
+typedef enum { EV_PRESS, EV_SD_ERROR, EV_SD_FULL, EV_TICK_MINUTE, EV_BAT_LOW, EV_REFRESH_DONE, EV_IDLE_TIMEOUT, EV_POWER_CHANGED, EV_POWER_OFF, EV_FILES_SENT, EV_BATTERY } app_event_t;
 typedef enum { ST_IDLE, ST_RECORDING, ST_ERROR, ST_OFF } app_state_t;
 typedef enum { SCR_IDLE, SCR_REC, SCR_SD_MISSING, SCR_SD_FULL, SCR_BAT_LOW, SCR_BOOTING, SCR_OFF } ui_screen_t;
 
@@ -16,9 +16,11 @@ typedef struct {
     uint32_t last_toggle_ms;
     bool toggled_once;
     bool redraw_pending;
+    uint8_t shown_pct;      /* battery on the screen */
 } app_sm_t;
 
 #define APP_TOGGLE_GUARD_MS 1000
+#define APP_BAT_STEP 2         /* readings waver by a point; do not refresh the screen for that */
 
 void app_sm_init(app_sm_t *sm);
 app_actions_t app_sm_step(app_sm_t *sm, app_event_t ev, uint32_t now_ms, const app_inputs_t *in);

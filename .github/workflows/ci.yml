@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker run --rm -v "$PWD:/w" -w /w/firmware espressif/idf:v5.5.1 bash -c "idf.py build && idf.py merge-bin -o recorder.bin"
       - run: python3 tools/site_firmware.py firmware/build/recorder.bin
-      - run: docker run --rm -v "$PWD:/w" -w /w/firmware/test_app espressif/idf:v5.5.1 idf.py build
+      - run: docker run --rm -v "$PWD:/w" -w /w/firmware/test_app espressif/idf:v5.5.1 ./emulator.sh
 
   python:
     runs-on: ubuntu-latest

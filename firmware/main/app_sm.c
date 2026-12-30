@@ -1,4 +1,5 @@
 #include "app_sm.h"
+#include <stdlib.h>
 #include <string.h>
 
 void app_sm_init(app_sm_t *sm)
@@ -69,7 +70,11 @@ app_actions_t app_sm_step(app_sm_t *sm, app_event_t ev, uint32_t now_ms, const a
     case EV_FILES_SENT:
         want_redraw(sm, &a, in);                    /* icon or count changes, screen stays */
         break;
+    case EV_BATTERY:
+        if (abs(in->bat_pct - sm->shown_pct) >= APP_BAT_STEP) want_redraw(sm, &a, in);
+        break;
     }
+    if (a.redraw) sm->shown_pct = in->bat_pct;
     a.screen = sm->screen;
     return a;
 }

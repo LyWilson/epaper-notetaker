@@ -1,0 +1,2 @@
+# Tests in the emulator: its console is the serial port, not USB.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y

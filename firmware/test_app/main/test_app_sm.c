@@ -123,3 +123,23 @@ TEST_CASE("power off during refresh still draws off screen", "[app_sm]")
     TEST_ASSERT_TRUE(a.redraw);
     TEST_ASSERT_EQUAL(SCR_OFF, a.screen);
 }
+
+TEST_CASE("battery change reaches the idle screen", "[app_sm]")
+{
+    app_sm_t sm; app_sm_init(&sm);
+    app_inputs_t in = ok_in();
+    sm.shown_pct = in.bat_pct;
+    in.bat_pct = 79;                                /* wavering reading: leave the panel alone */
+    TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 1000, &in).redraw);
+    in.bat_pct = 78;
+    app_actions_t a = app_sm_step(&sm, EV_BATTERY, 2000, &in);
+    TEST_ASSERT_TRUE(a.redraw);
+    TEST_ASSERT_EQUAL(SCR_IDLE, a.screen);
+    TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 3000, &in).redraw);
+    in.bat_pct = 85;                                /* charging, while the panel is busy: drawn afterwards */
+    in.display_busy = true;
+    TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 4000, &in).redraw);
+    in.display_busy = false;
+    TEST_ASSERT_TRUE(app_sm_step(&sm, EV_REFRESH_DONE, 5000, &in).redraw);
+    TEST_ASSERT_FALSE(app_sm_step(&sm, EV_BATTERY, 6000, &in).redraw);
+}
